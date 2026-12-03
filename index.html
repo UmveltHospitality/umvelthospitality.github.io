@@ -2,45 +2,94 @@
 <style>*{box-sizing:border-box}body{margin:0;background:#f6f4f0;color:#1c2824;font:16px/1.45 Inter,system-ui,sans-serif;min-height:100svh;display:grid;place-items:center;padding:20px}main{width:min(100%,410px);background:white;padding:clamp(24px,6vw,42px);border-radius:24px;box-shadow:0 12px 50px #2343360c}small{display:block;color:#317c69;font-weight:650;font-size:15px}h1{font-size:30px;line-height:1.13;margin:12px 0 28px}label{display:block;font-weight:600;margin:16px 0 5px}input,button{width:100%;border-radius:10px;font:inherit;padding:12px}input{border:1px solid #b4beb8;background:white;color:#1c2824}button{border:0;background:#266a58;color:white;font-weight:650;margin-top:22px;cursor:pointer}button:disabled{opacity:.6}p{font-size:14px;color:#51645c}p:empty{display:none}#error{color:#943b34}body:focus-visible,input:focus-visible,button:focus-visible{outline:3px solid #469a7b;outline-offset:2px}</style>
 <main><small>Умвельт управляющего</small><h1>Вход в кабинет</h1><form id="form"><label for="email">Рабочая почта</label><input id="email" type="email" autocomplete="username" autocapitalize="none" placeholder="name@coffeemania.ru" required><label for="password">Постоянный код</label><input id="password" type="password" autocomplete="current-password" maxlength="48" required><p>На личном устройстве вход сохранится.</p><button>Войти</button><p id="error" role="alert"></p></form></main>
 <script>(() => {
-  const apiOrigin = "https://umwelt-manager-cabinet.cerbor.chatgpt.site";
-  const storageKey = "umwelt.manager.session";
-  const form=document.querySelector("#form"), error=document.querySelector("#error");
-  const button=form.querySelector("button");
-  const request = (path,options={})=>{
-    if(!path.startsWith("/api/") || path.startsWith("//")) throw Error("Неверный адрес запроса");
-    const headers=new Headers(options.headers);
-    const token=localStorage.getItem(storageKey);
-    if(token) headers.set("Authorization","Bearer "+token);
-    return fetch(apiOrigin+path,{...options,headers,cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});
-  };
-  const clear=()=>localStorage.removeItem(storageKey);
-  window.umweltTransport={request,clear};
-  async function openCabinet(){
-    const response=await request("/api/cabinet");
-    if(response.status===401){clear();return false}
-    if(!response.ok)throw Error("Не удалось открыть кабинет. Попробуйте ещё раз.");
-    const frame=document.createElement("iframe");
-    frame.title="Умвельт управляющего";
-    frame.style.cssText="position:fixed;inset:0;width:100%;height:100%;border:0;background:#f6f4f0";
-    frame.srcdoc=await response.text();
-    document.querySelector("main").hidden=true;
+  const apiOrigin = 'https://umwelt-manager-cabinet.cerbor.chatgpt.site';
+  const storageKey = 'umwelt.manager.session';
+  const form = document.querySelector('#form');
+  const error = document.querySelector('#error');
+  const button = form.querySelector('button');
+  const sessionNote = form.querySelector('p');
+  const direct = document.createElement('a');
+  direct.href = apiOrigin + '/';
+  direct.textContent = 'Открыть кабинет напрямую';
+  direct.hidden = true;
+  error.after(direct);
+  let token = '';
+  try { token = localStorage.getItem(storageKey) || ''; } catch {}
+
+  function setToken(value) {
+    token = value;
+    try {
+      if (value) localStorage.setItem(storageKey, value);
+      else localStorage.removeItem(storageKey);
+    } catch {
+      sessionNote.textContent = 'В этом браузере вход сохранится до закрытия страницы.';
+    }
+  }
+
+  class ConnectionError extends Error {}
+
+  async function request(path, options = {}) {
+    if (!path.startsWith('/api/')) throw Error('Неверный адрес запроса.');
+    const headers = new Headers(options.headers);
+    if (token) headers.set('Authorization', 'Bearer ' + token);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25000);
+    try {
+      return await fetch(apiOrigin + path, {
+        ...options, headers, signal: controller.signal, credentials: 'omit',
+        cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer'
+      });
+    } catch {
+      throw new ConnectionError('Браузер не получил ответ от сервера кабинета.');
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  window.umweltTransport = {request, clear: () => setToken('')};
+
+  async function openCabinet() {
+    const response = await request('/api/cabinet');
+    if (response.status === 401) { setToken(''); return false; }
+    if (!response.ok) throw Error('Не удалось открыть кабинет. Попробуйте ещё раз.');
+    const frame = document.createElement('iframe');
+    frame.title = 'Умвельт управляющего';
+    frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;background:#f6f4f0';
+    frame.srcdoc = await response.text();
+    document.querySelector('main').hidden = true;
     document.body.append(frame);
     return true;
   }
-  function feedback(e){error.textContent=e instanceof TypeError ? "Сервер кабинета недоступен. Проверьте соединение и попробуйте ещё раз." : e.message;}
-  form.onsubmit=async e=>{
-    e.preventDefault();button.disabled=true;error.textContent="";
+
+  function feedback(cause) {
+    if (cause instanceof ConnectionError) {
+      error.textContent = cause.message + ' Откройте кабинет напрямую и введите ту же почту и код.';
+      direct.hidden = false;
+      return;
+    }
+    error.textContent = cause.message;
+  }
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    button.disabled = true;
+    error.textContent = '';
+    direct.hidden = true;
     try {
-      const response=await request("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:form.elements.email.value,password:form.elements.password.value})});
-      const result=await response.json();
-      if(!response.ok||!result.token)throw Error(result.error||"Не удалось войти.");
-      localStorage.setItem(storageKey,result.token);
-      form.elements.password.value="";
-      if(!await openCabinet())throw Error("Войдите ещё раз.");
-    } catch(e){feedback(e)}finally{button.disabled=false}
+      const response = await request('/api/login', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({email: form.elements.email.value, password: form.elements.password.value})
+      });
+      const result = await response.json();
+      if (!response.ok || !result.token) throw Error(result.error || 'Не удалось войти.');
+      setToken(result.token);
+      form.elements.password.value = '';
+      if (!await openCabinet()) throw Error('Войдите ещё раз.');
+    } catch (e) { feedback(e); } finally { button.disabled = false; }
   };
-  if(localStorage.getItem(storageKey)){
-    button.disabled=true;openCabinet().catch(feedback).finally(()=>{button.disabled=false});
+  if (token) {
+    button.disabled = true;
+    openCabinet().catch(feedback).finally(() => { button.disabled = false; });
   }
 })();
 </script></html>
